@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -58,7 +59,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // The UI is light only, so keep dark system bar icons even in system dark mode.
+        val lightBars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = lightBars, navigationBarStyle = lightBars)
         prefs = PrefsManager(this)
 
         // Load local preferences
@@ -66,7 +69,7 @@ class MainActivity : ComponentActivity() {
         rootMethodState.value = prefs.rootMethod
 
         setContent {
-            MyApplicationTheme {
+            MyApplicationTheme(darkTheme = false, dynamicColor = false) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = Color(0xFFF9F9FB)
@@ -107,9 +110,6 @@ class MainActivity : ComponentActivity() {
     private fun checkRootStatus() {
         Thread {
             val available = ShellUtils.isRootAvailable()
-            if (available) {
-                ShellUtils.enableAccessibilityServiceWithRoot(this@MainActivity)
-            }
             Handler(Looper.getMainLooper()).post {
                 rootAvailableState.value = available
                 checkAccessibilityStatus()
@@ -191,7 +191,7 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.app_logo),
+                    painter = painterResource(id = R.drawable.logo),
                     contentDescription = "App Icon",
                     modifier = Modifier
                         .size(80.dp)
@@ -310,7 +310,7 @@ fun DashboardScreen(
                             color = Color(0xFF1C1B1F)
                         )
                         Text(
-                            text = "Does NOT close the Quick Settings panel. Immediately takes a screenshot of the open Quick Settings / notification shade directly.",
+                            text = "Takes a screenshot of the Quick Settings panel itself.",
                             fontSize = 12.sp,
                             color = Color(0xFF555555),
                             lineHeight = 16.sp
@@ -475,7 +475,7 @@ fun DashboardScreen(
                                         color = Color(0xFF1C1B1F)
                                     )
                                     Text(
-                                        text = "Works in ALL apps (including Firefox Nightly & secure screens). Saves and indexes directly to Gallery.",
+                                        text = "Captures the screen with screencap and saves directly to Gallery.",
                                         fontSize = 11.sp,
                                         color = Color(0xFF757575)
                                     )
@@ -497,13 +497,13 @@ fun DashboardScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Column {
                                     Text(
-                                        text = "Simulated Power + Vol Down (Native Chord)",
+                                        text = "Native Screenshot Key (KeyEvent 120)",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFF1C1B1F)
                                     )
                                     Text(
-                                        text = "Triggers native OS screenshot chord (Power+VolDown / SystemUI) with fallback if intercepted.",
+                                        text = "Triggers the system screenshot popup.",
                                         fontSize = 11.sp,
                                         color = Color(0xFF757575)
                                     )
@@ -546,7 +546,9 @@ fun DashboardScreen(
                                         val success = ShellUtils.takeRootScreencap(context, rootMethod)
                                         withContext(Dispatchers.Main) {
                                             if (success) {
-                                                Toast.makeText(context, "Root screenshot captured and saved!", Toast.LENGTH_SHORT).show()
+                                                if (rootMethod == "screencap") {
+                                                    Toast.makeText(context, "Root screenshot captured and saved!", Toast.LENGTH_SHORT).show()
+                                                }
                                             } else {
                                                 Toast.makeText(context, "Root snapshot failed! Ensure root is granted.", Toast.LENGTH_LONG).show()
                                             }
@@ -559,10 +561,7 @@ fun DashboardScreen(
                                 }
                             } else {
                                 if (ScreenshotAccessibilityService.isEnabled()) {
-                                    val success = ScreenshotAccessibilityService.takeScreenshot()
-                                    if (success) {
-                                        Toast.makeText(context, "Screenshot triggered successfully!", Toast.LENGTH_SHORT).show()
-                                    } else {
+                                    if (!ScreenshotAccessibilityService.takeScreenshot()) {
                                         Toast.makeText(context, "Could not capture screenshot.", Toast.LENGTH_SHORT).show()
                                     }
                                 } else {

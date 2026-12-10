@@ -1,55 +1,41 @@
 package com.example
 
-import android.content.Context
+import android.app.Activity
 import android.content.Intent
-import android.media.AudioManager
+import android.os.Bundle
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 class VolumePanelTileService : TileService() {
+
     override fun onStartListening() {
         super.onStartListening()
-        try {
-            val tile = qsTile
-            if (tile != null) {
-                tile.state = Tile.STATE_INACTIVE
-                tile.updateTile()
-            }
-        } catch (e: Exception) {
-            // Safe fallback
+        qsTile?.apply {
+            state = Tile.STATE_INACTIVE
+            updateTile()
         }
     }
 
     override fun onClick() {
         super.onClick()
-        val prefs = PrefsManager(this)
-        
-        // Collapse the system QS panel to display the volume slider properly
-        collapseNotificationShade(prefs)
-
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audioManager.adjustVolume(AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
-    }
-
-    private fun collapseNotificationShade(prefs: PrefsManager) {
-        var collapsed = false
-        // 1. Accessibility collapse
-        if (ScreenshotAccessibilityService.isEnabled()) {
-            collapsed = ScreenshotAccessibilityService.collapseNotificationShade()
-        }
-        // 2. Root collapse command
-        if (!collapsed && prefs.useRoot) {
-            Thread {
+        val app = applicationContext
+        when {
+            ScreenshotAccessibilityService.collapseNotificationShade() -> app.showVolumePanel()
+            PrefsManager(this).useRoot -> Thread {
                 ShellUtils.runRootCommand("cmd statusbar collapse")
+                app.showVolumePanel()
             }.start()
+            // No helper available: launching an invisible activity closes the panel.
+            !isLocked -> launchAndCollapse(Intent(this, VolumeActivity::class.java))
+            else -> app.showVolumePanel()
         }
-        // 3. Fallback broadcast
-        try {
-            @Suppress("DEPRECATION")
-            val closeIntent = Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
-            sendBroadcast(closeIntent)
-        } catch (e: Exception) {
-            // Ignore
-        }
+    }
+}
+
+class VolumeActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        showVolumePanel()
+        finish()
     }
 }

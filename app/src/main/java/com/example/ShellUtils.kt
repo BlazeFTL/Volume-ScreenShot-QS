@@ -2,13 +2,9 @@ package com.example
 
 import android.content.Context
 import android.media.MediaScannerConnection
-import android.net.Uri
 import android.os.Environment
 import android.util.Log
-import java.io.BufferedReader
-import java.io.DataOutputStream
 import java.io.File
-import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -17,134 +13,47 @@ object ShellUtils {
 
     private const val TAG = "ShellUtils"
 
+    // Output is drained before waitFor() so a chatty command cannot block the process.
+    private fun su(script: String): Pair<Int, String> = try {
+        val process = ProcessBuilder("su").redirectErrorStream(true).start()
+        process.outputStream.bufferedWriter().use { it.write("$script\nexit\n") }
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        process.waitFor() to output
+    } catch (t: Throwable) {
+        Log.e(TAG, "su failed", t)
+        -1 to ""
+    }
+
     fun isRootAvailable(): Boolean {
-        var process: Process? = null
-        var os: DataOutputStream? = null
-        var reader: BufferedReader? = null
-        return try {
-            process = Runtime.getRuntime().exec("su")
-            os = DataOutputStream(process.outputStream)
-            os.writeBytes("id\n")
-            os.writeBytes("exit\n")
-            os.flush()
-            
-            reader = BufferedReader(InputStreamReader(process.inputStream))
-            val output = reader.readLine() ?: ""
-            val exitValue = process.waitFor()
-            
-            exitValue == 0 && (output.contains("uid=0") || output.contains("root"))
-        } catch (t: Throwable) {
-            false
-        } finally {
-            try {
-                reader?.close()
-                os?.close()
-                process?.destroy()
-            } catch (e: Exception) {
-                // ignore
-            }
-        }
+        val (code, output) = su("id")
+        return code == 0 && output.contains("uid=0")
     }
 
-    fun runRootCommand(command: String): Boolean {
-        var process: Process? = null
-        var os: DataOutputStream? = null
-        return try {
-            process = Runtime.getRuntime().exec("su")
-            os = DataOutputStream(process.outputStream)
-            os.writeBytes("$command\n")
-            os.writeBytes("exit\n")
-            os.flush()
-            val exitValue = process.waitFor()
-            exitValue == 0
-        } catch (t: Throwable) {
-            Log.e(TAG, "Root execution failed for: $command", t)
-            false
-        } finally {
-            try {
-                os?.close()
-                process?.destroy()
-            } catch (e: Exception) {
-                // ignore
-            }
-        }
-    }
-
-    fun enableAccessibilityServiceWithRoot(context: Context): Boolean {
-        val serviceName = "${context.packageName}/${ScreenshotAccessibilityService::class.java.name}"
-        val cmd = "settings put secure accessibility_enabled 1; " +
-            "cur=\$(settings get secure enabled_accessibility_services); " +
-            "case \":\$cur:\" in " +
-            "*:$serviceName:*) " +
-            "settings put secure enabled_accessibility_services \"\${cur//$serviceName/}\"; " +
-            "settings put secure enabled_accessibility_services \"\$cur\" ;; " +
-            "*) " +
-            "if [ -z \"\$cur\" ] || [ \"\$cur\" = \"null\" ]; then " +
-            "settings put secure enabled_accessibility_services \"$serviceName\"; " +
-            "else " +
-            "settings put secure enabled_accessibility_services \"\$cur:$serviceName\"; " +
-            "fi ;; " +
-            "esac"
-        return runRootCommand(cmd)
-    }
-
-    private fun getScreenshotFilePath(): Pair<File, String> {
-        val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-        val fileName = "Screenshot_${timeStamp}_${System.currentTimeMillis() % 1000}.png"
-
-        val picturesDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Screenshots")
-        if (!picturesDir.exists()) {
-            picturesDir.mkdirs()
-        }
-        val targetFile = File(picturesDir, fileName)
-        return Pair(targetFile, targetFile.absolutePath)
-    }
+    fun runRootCommand(command: String): Boolean = su(command).first == 0
 
     /**
-     * Executes collapse (if requested) and screencap in a SINGLE su process session.
+     * @param method "screencap" writes a PNG, "keyevent" presses the system screenshot key.
+     * @param panel optional `cmd statusbar` action to run first ("collapse" or "expand-settings").
      */
-    fun takeRootScreencap(context: Context, method: String, collapseFirst: Boolean = false): Boolean {
-        val (targetFile, filePath) = getScreenshotFilePath()
-        val parentDir = targetFile.parentFile?.absolutePath ?: "/storage/emulated/0/Pictures/Screenshots"
+    fun takeRootScreencap(context: Context, method: String, panel: String? = null): Boolean {
+        val prepare = if (panel != null) "cmd statusbar $panel\nsleep 0.8\n" else ""
 
-        val scriptBuilder = StringBuilder()
-        if (collapseFirst) {
-            scriptBuilder.append("cmd statusbar collapse\n")
-            scriptBuilder.append("sleep 0.6\n")
-        }
-
-        // Both methods guarantee a real screenshot capture directly to storage & gallery.
-        // We do not use "input keycombination 26 25" because on Android it triggers Volume Down
-        // and brings up the volume slider instead of taking a screenshot.
         if (method == "keyevent") {
-            scriptBuilder.append("cmd accessibility global-action 9 2>/dev/null\n")
-            scriptBuilder.append("sleep 0.2\n")
+            return runRootCommand(prepare + "input keyevent 120") // KEYCODE_SYSRQ
         }
 
-        scriptBuilder.append("mkdir -p '$parentDir'\n")
-        scriptBuilder.append("screencap -p '$filePath'\n")
-        scriptBuilder.append("chmod 666 '$filePath'\n")
-        scriptBuilder.append("chown media_rw:media_rw '$filePath' 2>/dev/null || true\n")
-        scriptBuilder.append("restorecon '$filePath' 2>/dev/null || true\n")
-        scriptBuilder.append("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$filePath' 2>/dev/null || true\n")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Screenshots")
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val path = File(dir, "Screenshot_$stamp.png").absolutePath
 
-        val success = runRootCommand(scriptBuilder.toString())
+        val script = prepare +
+            "mkdir -p '${dir.absolutePath}'\n" +
+            "screencap -p '$path' && [ -s '$path' ] || exit 1\n" +
+            "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$path' >/dev/null 2>&1 || true"
 
-        if (targetFile.exists() && targetFile.length() > 0) {
-            try {
-                MediaScannerConnection.scanFile(
-                    context.applicationContext,
-                    arrayOf(filePath),
-                    arrayOf("image/png")
-                ) { path, uri ->
-                    Log.d(TAG, "MediaScanner indexed $path -> $uri")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "MediaScannerConnection failed", e)
-            }
-            return true
-        }
+        if (!runRootCommand(script)) return false
 
-        return success
+        MediaScannerConnection.scanFile(context.applicationContext, arrayOf(path), arrayOf("image/png"), null)
+        return true
     }
 }

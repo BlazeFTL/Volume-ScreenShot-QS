@@ -1,50 +1,117 @@
 name: Build APK
+
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Make a release
+        type: boolean
+        default: false
+      bump:
+        description: Bump version
+        type: boolean
+        default: false
+      optimize:
+        description: Reduce APK size (R8, shrink resources, images)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      OPTIMIZE: ${{ github.event_name == 'push' || inputs.optimize }}
+      # SHA-256 of the certificate in ci.keystore. Build fails if the signing key ever changes.
+      CERT_SHA256: 27cad15fe8cbae583b10397b22f5106e2029069eb2f365ac61964458a8b5aa01
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Resolve version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          IFS=. read -r a b c <<< "$(tr -d '[:space:]' < version.txt)"
+          if [ "$BUMP" = "true" ]; then
+            n=$((a * 100 + b * 10 + c + 1))
+            a=$((n / 100)); b=$((n / 10 % 10)); c=$((n % 10))
+            echo "$a.$b.$c" > version.txt
+          fi
+          echo "VERSION=$a.$b.$c" >> "$GITHUB_ENV"
+          echo "APK=${GITHUB_REPOSITORY#*/}-v$a.$b.$c.apk" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Patch build.gradle.kts
-        run: |
-          sed -i '/signingConfig = signingConfigs.getByName("debugConfig")/i\
-            isCrunchPngs = true\
-            isMinifyEnabled = true\
-            isShrinkResources = true\
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")' app/build.gradle.kts
-     
-      - name: Ensure proguard-rules.pro exists
-        run: touch app/proguard-rules.pro
-        
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
-
-      - name: Print signing certificate
-        run: keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep -E "Owner|SHA256"
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk ${{ github.event.repository.name }}.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: android-actions/setup-android@v4
         with:
-          name: ${{ github.event.repository.name }}
-          path: ${{ github.event.repository.name }}.apk
+          log-accepted-android-sdk-licenses: false
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Build APK
+        run: gradle assembleRelease -Poptimize="$OPTIMIZE" --stacktrace
+
+      - name: Verify signature
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          "$APKSIGNER" verify --print-certs "$APK" | tee cert.txt
+          grep -qi "$CERT_SHA256" cert.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.APK }}
+          archive: false
+
+      - name: Generate changelog
+        if: inputs.release
+        run: |
+          PREV=$(git tag --merged HEAD --sort=-v:refname | grep -vx "v$VERSION" | head -n1 || true)
+          {
+            echo "## Changes"
+            git log ${PREV:+"$PREV..HEAD"} --no-merges -n 50 --pretty='- %s (%h)' | grep -vF '[skip ci]' || true
+            if [ -n "$PREV" ]; then
+              echo
+              echo "## Files changed"
+              git diff --name-only "$PREV" HEAD -- . ':!version.txt' | head -n 40 | sed 's/.*/- `&`/'
+              echo
+              echo "**Full changelog:** https://github.com/$GITHUB_REPOSITORY/compare/$PREV...v$VERSION"
+            fi
+          } > changelog.md
+
+      - name: Commit version bump
+        if: inputs.bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Bump version to v$VERSION [skip ci]" version.txt
+          git pull --rebase
+          git push
+
+      - name: Publish release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" "$APK" --clobber
+            gh release edit "v$VERSION" --notes-file changelog.md
+          else
+            gh release create "v$VERSION" "$APK" --target "$(git rev-parse HEAD)" \
+              --title "v$VERSION" --notes-file changelog.md
+          fi

@@ -6,88 +6,57 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
-import android.util.Log
 
 class ScreenshotAccessibilityService : AccessibilityService() {
-    
+
     companion object {
         @Volatile
         private var instance: ScreenshotAccessibilityService? = null
-        
-        fun isEnabled(): Boolean {
-            return instance != null
-        }
-        
+
+        private val handler = Handler(Looper.getMainLooper())
+
+        fun isEnabled(): Boolean = instance != null
+
         fun takeScreenshot(): Boolean {
             val service = instance ?: return false
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                 service.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-            } else {
-                false
-            }
         }
 
+        // GLOBAL_ACTION_BACK is deliberately not used: with the shade already closed
+        // it navigates back inside the app that is about to be captured.
+        @Suppress("DEPRECATION")
         fun collapseNotificationShade(): Boolean {
             val service = instance ?: return false
-            var dismissed = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                dismissed = service.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                return service.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
             }
-            if (!dismissed) {
-                // Also trigger BACK or global dismiss
-                dismissed = service.performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-            return dismissed
+            service.sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+            return true
         }
 
-        /**
-         * Cleanly collapses the notification shade and then takes a screenshot
-         * after a proper delay for the shade slide-up animation to complete.
-         */
         fun collapseAndTakeScreenshot(delayMs: Long = 600L) {
-            val service = instance
-            if (service == null) return
+            collapseNotificationShade()
+            handler.postDelayed({ takeScreenshot() }, delayMs)
+        }
 
-            // 1. Try Accessibility DISMISS_NOTIFICATION_SHADE (API 31+)
-            var shadeDismissed = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                shadeDismissed = service.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-            }
-            
-            // 2. Perform BACK action which reliably closes open notification shade / QS panel on all Android versions
-            if (!shadeDismissed) {
-                service.performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-
-            // 3. Also send close system dialogs broadcast as fallback
-            try {
-                @Suppress("DEPRECATION")
-                val closeIntent = Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
-                service.sendBroadcast(closeIntent)
-            } catch (e: Exception) {
-                // Ignore
-            }
-
-            // 4. Wait for the slide-up animation to completely clear the screen before capturing
-            Handler(Looper.getMainLooper()).postDelayed({
-                takeScreenshot()
-            }, delayMs)
+        // A tile long press collapses the panel by itself, so reopen it before capturing.
+        fun openQuickSettingsAndTakeScreenshot() {
+            handler.postDelayed({
+                instance?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                handler.postDelayed({ takeScreenshot() }, 900L)
+            }, 300L)
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        Log.d("AccessibilityService", "Service Connected")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No action needed for events
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
-    override fun onInterrupt() {
-        // No action needed
-    }
+    override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
@@ -95,7 +64,7 @@ class ScreenshotAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         instance = null
+        super.onDestroy()
     }
 }

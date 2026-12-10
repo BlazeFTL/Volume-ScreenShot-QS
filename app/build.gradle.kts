@@ -8,11 +8,11 @@ val versionParts = appVersion.split(".").map { it.toInt() }
 val optimize = providers.gradleProperty("optimize").getOrElse("true").toBoolean()
 
 android {
-  namespace = "com.example"
+  namespace = "com.blazeftl.vsqs"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.example"
+    applicationId = "com.blazeftl.vsqs"
     minSdk = 24
     targetSdk = 36
     versionCode = versionParts[0] * 100 + versionParts[1] * 10 + versionParts[2]
